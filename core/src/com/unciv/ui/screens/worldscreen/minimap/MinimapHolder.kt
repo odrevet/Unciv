@@ -15,8 +15,10 @@ import com.unciv.GUI
 import com.unciv.UncivGame
 import com.unciv.logic.civilization.Civilization
 import com.unciv.ui.components.extensions.addInTable
+import com.unciv.ui.components.extensions.setSize
 import com.unciv.ui.components.input.onActivation
 import com.unciv.ui.components.input.onClick
+import com.unciv.ui.images.IconCircleGroup
 import com.unciv.ui.images.ImageGetter
 import com.unciv.ui.screens.basescreen.BaseScreen
 import com.unciv.ui.screens.worldscreen.worldmap.WorldMapHolder
@@ -27,6 +29,9 @@ class MinimapHolder(val mapHolder: WorldMapHolder) : Table() {
     private var maximized = false
     private var lastCutoutSetting = false
     lateinit var minimap: Minimap
+
+    private var chartMode = false
+    private var miniChartWidget: MiniChartWidget? = null
 
     /** Button, next to the minimap, to toggle the unit movement map overlay. */
     val movementsImageButton = MapOverlayToggleButton(
@@ -67,7 +72,22 @@ class MinimapHolder(val mapHolder: WorldMapHolder) : Table() {
         improvementsImageButton
     )
 
+    /** Button, next to the minimap, to switch between minimap and chart display. */
+    private val chartToggleButton = IconCircleGroup(
+        size = 32f,
+        actor = ImageGetter.getImage("VictoryScreenIcons/Charts").apply { setSize(30f) },
+        resizeActor = false
+    ).apply {
+        circle.color = ImageGetter.CHARCOAL
+        onClick {
+            chartMode = !chartMode
+            rebuild(chartCivInfo())
+            GUI.setUpdateWorldOnNextRender()
+        }
+    }
+
     private fun rebuildIfSizeChanged(civInfo: Civilization) {
+        if (chartMode) return  // no minimap size tracking in chart mode
         // For Spectator should not restrict minimap
         val civ: Civilization? = civInfo.takeUnless { GUI.getViewingPlayer().isSpectator() }
         val newMinimapSize = worldScreen.game.settings.minimapSize
@@ -81,6 +101,20 @@ class MinimapHolder(val mapHolder: WorldMapHolder) : Table() {
 
     private fun rebuild(civInfo: Civilization?) {
         this.clear()
+
+        if (chartMode) {
+            rebuildChart()
+        } else {
+            rebuildMinimap(civInfo)
+        }
+
+        pack()
+        if (stage != null) x = stage.width - width
+
+        if (!chartMode) addListener(ResizeDragListener(civInfo))
+    }
+
+    private fun rebuildMinimap(civInfo: Civilization?) {
         minimap = Minimap(mapHolder, minimapSize, civInfo)
         val wrappedMinimap = getWrappedMinimap()
         add(getToggleIcons(wrappedMinimap.height)).bottom().padRight(5f)
@@ -91,11 +125,35 @@ class MinimapHolder(val mapHolder: WorldMapHolder) : Table() {
         val alignment = if (worldScreen.game.settings.androidCutout) Align.topRight else Align.bottomRight
         stack.addInTable(getMaximizeToggleButton(civInfo, alignment)).size(40f).align(alignment) // more click area
         add(stack).bottom()
+    }
 
-        pack()
-        if (stage != null) x = stage.width - width
+    private fun rebuildChart() {
+        val viewingCiv = chartCivInfo() ?: return
+        val chartHeight = 300f
+        add(getToggleIcons(chartHeight)).bottom().padRight(5f)
 
-        addListener(ResizeDragListener(civInfo))
+        if (miniChartWidget == null) {
+            miniChartWidget = MiniChartWidget(viewingCiv)
+        }
+        miniChartWidget!!.update(viewingCiv)
+
+        val chartWrapper = Table()
+        chartWrapper.add(miniChartWidget!!).size(400f, chartHeight)
+        chartWrapper.background = BaseScreen.skinStrings.getUiBackground(
+            "WorldScreen/Minimap/Background",
+            tintColor = Color.GRAY
+        )
+        val externalChartWrapper = Table()
+        externalChartWrapper.add(chartWrapper).pad(5f)
+        externalChartWrapper.background = BaseScreen.skinStrings.getUiBackground(
+            "WorldScreen/Minimap/Border",
+            tintColor = Color.WHITE
+        )
+        add(externalChartWrapper).bottom()
+    }
+
+    private fun chartCivInfo(): Civilization? {
+        return if (worldScreen.fogOfWar) worldScreen.selectedCiv else worldScreen.viewingCiv
     }
 
     private fun rebuildAndUpdateMap(civInfo: Civilization?) {
@@ -171,15 +229,17 @@ class MinimapHolder(val mapHolder: WorldMapHolder) : Table() {
     }
 
     /** @return Layout table for the little green map overlay toggle buttons, show to the left of the minimap. */
-    private fun getToggleIcons(minimapHeight: Float): Table {
+    private fun getToggleIcons(containerHeight: Float): Table {
         val toggleIconTable = Table()
+        val visibleButtons = if (chartMode) listOf(chartToggleButton)
+            else listOf(chartToggleButton) + buttons
 
-        val availableForPadding = minimapHeight - buttons.sumOf { it.height.toDouble() }.toFloat()
-        val paddingBetweenElements = (availableForPadding/3).coerceIn(0f, 5f)
+        val availableForPadding = containerHeight - visibleButtons.sumOf { it.height.toDouble() }.toFloat()
+        val paddingBetweenElements = (availableForPadding / 3).coerceIn(0f, 5f)
 
         toggleIconTable.defaults().padTop(paddingBetweenElements)
 
-        for (button in buttons) {
+        for (button in visibleButtons) {
             toggleIconTable.add(button).row()
         }
 
@@ -189,9 +249,15 @@ class MinimapHolder(val mapHolder: WorldMapHolder) : Table() {
     fun update(civInfo: Civilization) {
         rebuildIfSizeChanged(civInfo)
         isVisible = UncivGame.Current.settings.showMinimap
-        if (isVisible) {
+        if (!isVisible) return
+
+        if (chartMode) {
+            miniChartWidget?.update(chartCivInfo() ?: civInfo)
+            chartToggleButton.actor.color.a = 1f
+        } else {
             minimap.update(civInfo)
             for (button in buttons) button.update()
+            chartToggleButton.actor.color.a = 0.5f
         }
     }
 
